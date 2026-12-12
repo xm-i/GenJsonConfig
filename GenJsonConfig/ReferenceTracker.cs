@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace GenJsonConfig;
 
 /// <summary>
-/// CreateJson (Model -> DTO) 時に、循環参照を検出し $id/$ref を管理するためのトラッカー。
+/// CreateJson (Model -> DTO) 時に、循環参照を検出し ___Id / ___Ref を管理するためのトラッカー。
 /// </summary>
 public sealed class ReferenceTracker {
 	private readonly Dictionary<object, string> _objectToId = new Dictionary<object, string>(new ReferenceEqualityComparer());

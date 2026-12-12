@@ -8,6 +8,7 @@
   <Project Path="GenJsonConfig.Demo.Composition/GenJsonConfig.Demo.Composition.csproj" Id="446c49b7-56df-47dd-a497-95dbab62022c" />
   <Project Path="GenJsonConfig.Demo.Entity1/GenJsonConfig.Demo.Entity1.csproj" />
   <Project Path="GenJsonConfig.Demo.Entity2/GenJsonConfig.Demo.Entity2.csproj" />
+  <Project Path="GenJsonConfig.Demo.Generators/GenJsonConfig.Demo.Generators.csproj" />
   <Project Path="GenJsonConfig.Demo/GenJsonConfig.Demo.csproj" />
   <Project Path="GenJsonConfig.Generators/GenJsonConfig.Generators.csproj" />
   <Project Path="GenJsonConfig.Tests/GenJsonConfig.Tests.csproj" />

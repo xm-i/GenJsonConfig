@@ -194,10 +194,8 @@ public class AccessibilityConfig {
 		// DefaultJsonDtoGenerator.cs のロジックでは setMethod が Public である必要がある
 		generatedSource.Contains("PrivateSetterProperty").ShouldBeFalse("private setterを持つプロパティは生成されてはいけません");
 		generatedSource.Contains("ProtectedSetterProperty").ShouldBeFalse("protected setterを持つプロパティは生成されてはいけません");
-		// initアクセサは通常publicとみなされるため生成される可能性があるが、ジェネレータの実装に依存する。
-		// 現在の DefaultJsonDtoGenerator.cs は DeclaredAccessibility == Accessibility.Public かつ settableProperty を確認している。
-		// init は setMethod として取得され Public なら生成される。
-		generatedSource.Contains("public int? InitOnlyProperty").ShouldBeTrue("initプロパティ(public)は生成される必要があります");
+		// init 専用の setter は、DI で生成したモデルに後から代入できない（代入するとコンパイルエラーになる）ため対象外とする（#9）。
+		generatedSource.Contains("InitOnlyProperty").ShouldBeFalse("init専用のプロパティは生成されてはいけません");
 
 		// Nullable型は末尾の?が1つになるように処理されるべき
 		generatedSource.Contains("public int? NullableIntProperty").ShouldBeTrue("null許容のintプロパティはint?として生成される必要があります");

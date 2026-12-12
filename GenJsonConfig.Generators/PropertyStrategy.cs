@@ -60,6 +60,14 @@ internal sealed class AccessStrategy {
 		get;
 	}
 
+	/// <summary>
+	/// <see cref="AccessStrategy"/> を初期化する。
+	/// </summary>
+	/// <param name="kind">アクセスの種類。</param>
+	/// <param name="elementType">値を保持する要素の型シンボル。</param>
+	/// <param name="jsonPropertyType">DTO 側プロパティの型名。</param>
+	/// <param name="getterExpr">model→json 方向の getter 式を作る関数。</param>
+	/// <param name="setterStmt">json→model 方向の setter 文を作る関数。</param>
 	public AccessStrategy(
 		AccessKind kind,
 		ITypeSymbol elementType,
@@ -78,18 +86,24 @@ internal sealed class AccessStrategy {
 /// 戦略解決のためのコンテキスト情報。
 /// </summary>
 internal sealed class ResolverContext {
+	/// <summary>ラッパー型の登録情報。</summary>
 	public WrapperRegistry WrapperRegistry {
 		get;
 	}
 
+	/// <summary>型が DTO 生成対象（属性付きで、かつ対応している型）かどうかを判定する関数。</summary>
 	public Func<INamedTypeSymbol, bool> HasGenerateJsonDtoAttribute {
 		get;
 	}
 
+	/// <summary>生成コードに埋め込む型名のフォーマット。</summary>
 	public SymbolDisplayFormat FullyQualifiedFormat {
 		get;
 	}
 
+	/// <summary>
+	/// <see cref="ResolverContext"/> を初期化する。
+	/// </summary>
 	public ResolverContext(
 		WrapperRegistry wrapperRegistry,
 		Func<INamedTypeSymbol, bool> hasGenerateJsonDtoAttribute,
@@ -116,6 +130,7 @@ internal interface IPropertyStrategy {
 /// ReactiveProperty 等のオープンジェネリックラッパーを対象とする。
 /// </summary>
 internal sealed class WrapperPropertyStrategy : IPropertyStrategy {
+	/// <inheritdoc />
 	public bool TryResolve(IPropertySymbol prop, ResolverContext ctx, out AccessStrategy? strategy) {
 		strategy = null;
 		if (prop.Type is not INamedTypeSymbol nts) {
@@ -141,28 +156,11 @@ internal sealed class WrapperPropertyStrategy : IPropertyStrategy {
 			jsonPropType = MakeNullable(innerDisplay);
 		}
 
-		// getter / setter の生成式を構築
-		Func<string, string> getter;
-		Func<string, string, string> setter;
-
-		if (entry.GetterTemplate is { } getterTpl && entry.SetterTemplate is { } setterTpl) {
-			// 組み込みエントリ
-			getter = propExpr => getterTpl.Replace("{0}", propExpr);
-			setter = (propExpr, valExpr) => setterTpl.Replace("{0}", propExpr).Replace("{1}", valExpr);
-		} else if (entry.AdapterSymbol is { } adapterOpen) {
-			// アセンブリ属性エントリ: アダプターをクローズドジェネリックに構築
-			// アダプターの FQN を取得
-			var adapterFqn = GetAdapterFqn(adapterOpen, innerType, ctx.FullyQualifiedFormat);
-			var adapterFieldName = "__adapter_" + prop.Name;
-			// アダプター経由のアクセス
-			getter = propExpr => $"global::{adapterFqn}.Get({propExpr})";
-			setter = (propExpr, valExpr) => $"global::{adapterFqn}.Set({propExpr}, {valExpr});";
-			// Note: アダプターはステートレスなので毎回 new する（最適化は利用者側で）
-			getter = propExpr => $"new global::{adapterFqn}().Get({propExpr})";
-			setter = (propExpr, valExpr) => $"new global::{adapterFqn}().Set({propExpr}, {valExpr});";
-		} else {
-			return false;
-		}
+		// アダプターをクローズドジェネリックに構築し、アダプター経由でアクセスする。
+		// アダプターはステートレスな前提のため、アクセスのたびに new する。
+		var adapterFqn = entry.AdapterSymbol.Construct(innerType).ToDisplayString(ctx.FullyQualifiedFormat);
+		Func<string, string> getter = propExpr => $"new {adapterFqn}().Get({propExpr})";
+		Func<string, string, string> setter = (propExpr, valExpr) => $"new {adapterFqn}().Set({propExpr}, {valExpr});";
 
 		strategy = new AccessStrategy(
 			AccessKind.Wrapped,
@@ -174,13 +172,9 @@ internal sealed class WrapperPropertyStrategy : IPropertyStrategy {
 		return true;
 	}
 
-	private static string GetAdapterFqn(INamedTypeSymbol adapterOpen, ITypeSymbol typeArg, SymbolDisplayFormat fmt) {
-		// Construct closed generic: AdapterOpen<typeArg>
-		var constructed = adapterOpen.Construct(typeArg);
-		return constructed.ToDisplayString(fmt).TrimStart('g').TrimStart('l').TrimStart('o').TrimStart('b').TrimStart('a').TrimStart('l').TrimStart(':').TrimStart(':');
-		// 実際は ToDisplayString そのまま使う（global:: プレフィックスを除去しない）
-	}
-
+	/// <summary>
+	/// 型名に null 許容の <c>?</c> を付ける（すでに付いている場合はそのまま）。
+	/// </summary>
 	private static string MakeNullable(string typeName) {
 		return typeName.EndsWith("?") ? typeName : typeName + "?";
 	}
@@ -191,6 +185,7 @@ internal sealed class WrapperPropertyStrategy : IPropertyStrategy {
 /// ObservableList 等の任意のコレクション型を対象とする。
 /// </summary>
 internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
+	/// <inheritdoc />
 	public bool TryResolve(IPropertySymbol prop, ResolverContext ctx, out AccessStrategy? strategy) {
 		strategy = null;
 		if (prop.Type is not INamedTypeSymbol nts) {
@@ -213,7 +208,8 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 		string jsonItemType;
 		if (elementType is INamedTypeSymbol elemNamed && ctx.HasGenerateJsonDtoAttribute(elemNamed)) {
 			var d = elemNamed.ToDisplayString(ctx.FullyQualifiedFormat).TrimEnd('?');
-			jsonItemType = d + "ForJson";
+			// 要素が null 許容（例: ObservableList<Child?>）の場合は DTO 要素も null 許容にする
+			jsonItemType = d + "ForJson" + (elementType.NullableAnnotation == NullableAnnotation.Annotated ? "?" : "");
 		} else {
 			jsonItemType = elementType.ToDisplayString(ctx.FullyQualifiedFormat);
 		}
@@ -255,12 +251,27 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 		return false;
 	}
 
+	/// <summary>
+	/// コレクションとして復元できる（引数なしの <c>Clear</c> と引数 1 つの <c>Add</c> を呼び出せる）かどうかを判定する。
+	/// クラスの場合は、基底クラスを含む public なインスタンスメソッドだけを対象にする
+	/// （<c>Dictionary</c> のような明示的インターフェース実装の <c>Add</c> は呼び出せないため除外する）。
+	/// インターフェースの場合は、継承元のインターフェースのメンバーも対象にする。
+	/// </summary>
 	private static bool HasAddAndClear(INamedTypeSymbol type, ITypeSymbol elementType) {
+		IEnumerable<INamedTypeSymbol> candidates;
+		if (type.TypeKind == TypeKind.Interface) {
+			candidates = new[] { type }.Concat(type.AllInterfaces);
+		} else {
+			candidates = GetSelfAndBaseTypes(type);
+		}
+
 		var hasAdd = false;
 		var hasClear = false;
-
-		foreach (var member in type.GetMembers()) {
-			if (member is IMethodSymbol method && method.DeclaredAccessibility == Accessibility.Public) {
+		foreach (var candidate in candidates) {
+			foreach (var member in candidate.GetMembers()) {
+				if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, DeclaredAccessibility: Accessibility.Public } method) {
+					continue;
+				}
 				if (method.Name == "Clear" && method.Parameters.Length == 0) {
 					hasClear = true;
 				} else if (method.Name == "Add" && method.Parameters.Length == 1) {
@@ -269,22 +280,16 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 			}
 		}
 
-		// 基底クラスやインターフェースも確認
-		if (!hasAdd || !hasClear) {
-			foreach (var iface in type.AllInterfaces) {
-				foreach (var member in iface.GetMembers()) {
-					if (member is IMethodSymbol method) {
-						if (method.Name == "Clear" && method.Parameters.Length == 0) {
-							hasClear = true;
-						} else if (method.Name == "Add" && method.Parameters.Length == 1) {
-							hasAdd = true;
-						}
-					}
-				}
-			}
-		}
-
 		return hasAdd && hasClear;
+	}
+
+	/// <summary>
+	/// 型自身と基底クラスを順に列挙する。
+	/// </summary>
+	private static IEnumerable<INamedTypeSymbol> GetSelfAndBaseTypes(INamedTypeSymbol type) {
+		for (var current = type; current is not null; current = current.BaseType) {
+			yield return current;
+		}
 	}
 }
 
@@ -292,10 +297,11 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 /// 通常のプロパティ（public setter を持つ）に対する戦略。
 /// </summary>
 internal sealed class PlainPropertyStrategy : IPropertyStrategy {
+	/// <inheritdoc />
 	public bool TryResolve(IPropertySymbol prop, ResolverContext ctx, out AccessStrategy? strategy) {
 		strategy = null;
-		// public setter が必要
-		if (prop.SetMethod is null || prop.SetMethod.DeclaredAccessibility != Accessibility.Public) {
+		// public setter が必要（init 専用の setter は生成後に代入できないため対象外）
+		if (prop.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false }) {
 			return false;
 		}
 

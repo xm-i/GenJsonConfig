@@ -20,7 +20,7 @@
 ## 主な機能
 
 - **Source Generator による生成**: 実行時のリフレクションを最小化。Native AOT (`JsonSourceGenerationContext`) にも対応した高速な動作。
-- **型マッピング**: `ReactiveProperty<T>` → `T?`、`ObservableList<T>` → `T[]?` のように JSON で扱いやすい型へ自動的にマッピング。`[assembly: RegisterJsonConfigWrapper]` による任意のラッパー型の登録にも対応。
+- **型マッピング**: `ObservableList<T>` → `T[]?` のようなコレクションは自動的に配列へマッピング。`ReactiveProperty<T>` → `T?` のようなラッパー型は、`[assembly: RegisterJsonConfigWrapper]` でアダプターを登録するとマッピングされます（任意のラッパー型を登録可能）。
 - **循環参照のサポート**: 内部的な `___Id` と `___Ref` トークンを用いて、オブジェクトの参照関係を保持したまま保存・復元が可能。
 - **DI コンテナ連携**: 生成される `CreateModel` メソッドが `IServiceProvider` を受け取り、DI 経由でモデルを生成・注入。
 - **ポリモーフィズム対応**: インターフェースや基底クラスをプロパティに持つ場合も、属性指定により派生型の識別と保存が可能。
@@ -40,7 +40,23 @@
 </ItemGroup>
 ```
 
-### 2. モデルの定義
+### 2. ラッパー型の登録（ReactiveProperty を使う場合）
+`ReactiveProperty<T>` は組み込みではないため、アダプターを実装してアセンブリ属性で登録します（詳細は「[カスタムラッパー型の登録](#カスタムラッパー型の登録)」）。登録しない場合、getter のみの `ReactiveProperty<T>` プロパティは DTO の対象外になります。
+
+```csharp
+using GenJsonConfig;
+using GenJsonConfig.Attributes;
+using R3;
+
+[assembly: RegisterJsonConfigWrapper(typeof(ReactiveProperty<>), typeof(ReactivePropertyAdapter<>))]
+
+public sealed class ReactivePropertyAdapter<T> : IJsonConfigWrapper<ReactiveProperty<T>, T> {
+    public T Get(ReactiveProperty<T> wrapper) => wrapper.Value;
+    public void Set(ReactiveProperty<T> wrapper, T value) => wrapper.Value = value;
+}
+```
+
+### 3. モデルの定義
 保存したいモデルに `[GenerateJsonConfigDto]` 属性を付与します。
 
 ```csharp
@@ -50,7 +66,7 @@ using GenJsonConfig.Attributes;
 
 [GenerateJsonConfigDto]
 public class MySettings {
-    // ReactiveProperty は自動的に内部の型にマッピングされます
+    // ReactiveProperty は（アダプター登録により）内部の型にマッピングされます
     public ReactiveProperty<string> UserName { get; } = new("Antigravity");
 
     // ObservableList は配列にマッピングされます
@@ -61,7 +77,7 @@ public class MySettings {
 }
 ```
 
-### 3. コンテキストの定義 (Native AOT 対応)
+### 4. コンテキストの定義 (Native AOT 対応)
 `JsonSerializerContext` を定義して、生成された DTO をシリアライズ対象に含めます。
 
 ```csharp
@@ -72,8 +88,9 @@ using System.Text.Json.Serialization;
 public partial class MyJsonContext : JsonSerializerContext { }
 ```
 
-### 4. 保存と読み込み
+### 5. 保存と読み込み
 自動生成された `MySettingsForJson` と、定義した `MyJsonContext` を使用して変換を行います。
+`CreateModel` はモデルを DI コンテナから取得するため、モデルを `IServiceCollection` に登録しておく必要があります。
 
 ```csharp
 // 1. モデルから DTO へ変換して保存
@@ -83,7 +100,8 @@ var dto = MySettingsForJson.CreateJson(model);
 string json = JsonSerializer.Serialize(dto, MyJsonContext.Default.MySettingsForJson);
 File.WriteAllText("settings.json", json);
 
-// 2. JSON から DTO を経由してモデルを復元
+// 2. JSON から DTO を経由してモデルを復元（モデルは DI に登録しておく）
+// services.AddTransient<MySettings>();
 string loadedJson = File.ReadAllText("settings.json");
 var loadedDto = JsonSerializer.Deserialize(loadedJson, MyJsonContext.Default.MySettingsForJson);
 
@@ -102,15 +120,36 @@ MySettings restoredModel = MySettingsForJson.CreateModel(loadedDto, serviceProvi
 
 | プロパティの種類 | 収集条件 | 特記事項 |
 | :--- | :--- | :--- |
-| **ReactiveProperty<T>**（組み込み） | 常に収集 | getter のみ（Setter なし）でも対応可能 |
-| **ObservableList<T>**（組み込み） | 常に収集 | getter のみ（Setter なし）でも対応可能 |
-| **カスタムラッパー型**（`[RegisterJsonConfigWrapper]` で登録） | 常に収集 | getter のみでも対応可能。アダプター経由でアクセスコードを生成 |
+| **ラッパー型**（`ReactiveProperty<T>` など、`[RegisterJsonConfigWrapper]` で登録したもの） | 常に収集 | getter のみでも対応可能。アダプター経由でアクセスコードを生成 |
+| **コレクション型**（`ObservableList<T>`、`List<T>` など） | 常に収集 | getter のみでも対応可能。public な `Add(T)` と `Clear()` を持つ型が対象 |
 | **通常のプロパティ** | **public setter** が必須 | デシリアライズ時に値を代入するため |
 
 - **対象外となるプロパティ**:
     - `private`, `internal`, `protected` などの public ではないプロパティ。
-    - `{ get; }` のみ、または `{ get; private set; }` の通常のプロパティ。
+    - `{ get; }` のみ、`{ get; private set; }`、`{ get; init; }` の通常のプロパティ（`init` は DI で生成した後に代入できないため）。
+    - `static` プロパティとインデクサー。
     - **`[ExcludeProperty]`** 属性が付与されているプロパティ。
+    - 基底クラスで宣言されたプロパティ（既定）。含めたい場合は後述の `IncludeBaseProperties` を指定します。
+- `Dictionary<TKey, TValue>` のように `Add` が明示的なインターフェース実装になっている型は、コレクションではなく通常のプロパティとして扱います（public setter が必要です）。
+- `List<T>?` のように null になりうるコレクションは、復元時に null なら新しいインスタンスを代入してから要素を追加します（public setter と引数なしコンストラクタが必要）。代入できない場合は警告 `GJC004` を出し、null のときは復元をスキップします。保存時は null をそのまま出力します。
+
+#### 基底クラスのプロパティを含める
+既定では、そのクラス自身で宣言したプロパティだけが対象です。基底クラス（抽象基底クラスや、属性のない普通の基底クラス）のプロパティも保存したい場合は、`IncludeBaseProperties = true` を指定します。
+
+```csharp
+public abstract class EntityBase {
+    public string? Id { get; set; }
+}
+
+[GenerateJsonConfigDto(IncludeBaseProperties = true)]
+public class MySettings : EntityBase {
+    public bool IsEnabled { get; set; } // Id と IsEnabled の両方が保存される
+}
+```
+
+#### JSON の null の扱い
+JSON の値が `null`（または項目自体がない）のプロパティは「未指定」として扱い、モデルの値を変更しません。DI で生成されたときの既定値が残ります。
+そのため、モデル側で `null` にした値を保存すると `null` が出力されますが、復元すると既定値に戻ります。
 
 ---
 
@@ -138,7 +177,7 @@ MySettings restoredModel = MySettingsForJson.CreateModel(loadedDto, serviceProvi
 ### 3. 生成される DTO の構造
 ジェネレータによって出力されるクラスは以下の仕様を持ちます。
 
-- **命名規則**: `[モデル名]ForJson` という名前で生成されます。
+- **命名規則**: `[モデル名]ForJson` という名前で生成されます。生成ファイル名は `[モデル名]ForJson.g.cs` です（別の名前空間に同名のモデルがある場合のみ、`[名前空間].[モデル名]ForJson.g.cs`）。
 - **名前空間**: 元のモデルと **全く同じ名前空間** に生成されます。
 - **物理構造**: 全て **`public partial class`** として生成されます。
     - `partial` であるため、ユーザー側で独自のメソッドやプロパティを追加して拡張することが可能です。
@@ -150,6 +189,9 @@ MySettings restoredModel = MySettingsForJson.CreateModel(loadedDto, serviceProvi
 
 ### 循環参照の解決
 親子で互いに参照し合っている場合でも、標準でシリアライズ可能です。内部的に `___Id` と `___Ref` トークンが発行され、デシリアライズ時に同一のインスタンスとして復元されます。
+
+`___Ref` が、参照先の `___Id` より先に処理されるプロパティにある場合（モデルのプロパティの宣言順を入れ替えた場合など）も、参照先を先に復元して解決します。
+存在しない ID を参照している場合や、参照先の型が合わない場合は `InvalidOperationException` になります。
 
 ### ポリモーフィズム（多態性）
 インターフェースや基底クラス（抽象クラス）をプロパティに持つ場合も、属性による識別により型情報を保持したまま保存できます。
@@ -203,6 +245,16 @@ public class ParentModel {
 ```
 
 パフォーマンス上のオーバーヘッドを避けるため、デフォルトではスコープは作成されません。スコープ付きサービス (`Scoped`) を個別に生成・注入する必要があるプロパティに対してのみこの属性を適用してください。
+
+作成したスコープは自動では Dispose されません（Dispose すると、モデルが保持するスコープ付きサービスも破棄されてしまうため）。
+スコープは `ReferenceResolver.CreatedScopes` に記録されるので、モデルを使い終えたタイミングで `DisposeCreatedScopes()` を呼び出して破棄できます。
+
+```csharp
+var resolver = new ReferenceResolver();
+var model = ParentModelForJson.CreateModel(dto, serviceProvider, resolver);
+// ... モデルを使い終えたら
+resolver.DisposeCreatedScopes();
+```
 
 ### カスタムラッパー型の登録
 
@@ -333,8 +385,22 @@ public partial class MySettingsForJson {
 ## 注意事項と制限事項
 
 - **サポート対象**: `class` および `interface` のみが対象です。`record` や `struct` には非対応です。
+- **ネスト型・ジェネリック型**: 他の型の中で宣言したクラスや、ジェネリッククラスには対応していません。属性を付けるとエラー `GJC001` になります。
+- **複数の基底型**: DTO は単一継承のため、`[GenerateJsonConfigDto]` 付きのインターフェースを複数実装した派生型は、最初の 1 つにしか登録されません（警告 `GJC005`）。
 - **デシリアライズの要件**: 通常のプロパティは `public setter` を持っている必要があります。
 - **DI 前提**: `CreateModel` は `IServiceProvider` を利用してインスタンスを生成する設計になっています。
+- **対応コンパイラ**: ジェネレータは Roslyn 4.8（.NET 8 SDK / Visual Studio 2022 17.8）以降で動作します。
+
+### 診断一覧
+
+| ID | 重要度 | 内容 |
+| :--- | :--- | :--- |
+| `RJG001` | 警告 | 生成中に予期しない例外が発生した |
+| `GJC001` | エラー | ネスト型・ジェネリック型など、DTO 生成に対応していない型に属性が付いている |
+| `GJC002` | エラー | 同じ基底型の中で型識別子（`[JsonConfigDerivedType]`）が重複している |
+| `GJC003` | 警告 | `[JsonConfigDerivedType]` が付いているが、DTO 生成対象の基底型が見つからない |
+| `GJC004` | 警告 | null になりうるコレクションに、新しいインスタンスを代入できない |
+| `GJC005` | 警告 | DTO 生成対象の基底型を複数持つ（最初の 1 つにしか登録されない） |
 
 ---
 

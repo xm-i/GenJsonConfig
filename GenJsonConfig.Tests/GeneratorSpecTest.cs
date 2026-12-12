@@ -39,7 +39,7 @@ public class GeneratorSpecTest {
 
 	/// <summary>
 	/// struct に [GenerateJsonConfigDto] を付与してもジェネレータに無視されることを検証する。
-	/// ジェネレータは ClassDeclarationSyntax ノードのみを処理するため。
+	/// ジェネレータはクラスとインターフェースの宣言のみを処理するため。
 	/// </summary>
 	[Fact]
 	public async Task NoDtoGenerated_WhenTypeIsStruct() {
@@ -62,7 +62,7 @@ public class GeneratorSpecTest {
 
 	/// <summary>
 	/// record に [GenerateJsonConfigDto] を付与してもジェネレータに無視されることを検証する。
-	/// record は RecordDeclarationSyntax を使用するため ClassDeclarationSyntax の対象外となる。
+	/// record は RecordDeclarationSyntax で表されるため、処理対象（クラス・インターフェースの宣言）に含まれない。
 	/// </summary>
 	[Fact]
 	public async Task NoDtoGenerated_WhenTypeIsRecord() {
@@ -1083,7 +1083,7 @@ public class GeneratorSpecTest {
 			.First(s => s.HintName == "ParentForJson.g.cs")
 			.SourceText.ToString();
 
-		parentCode.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateScope(sp).ServiceProvider, resolver").ShouldBeTrue(
+		parentCode.Contains("resolver.TrackScope(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateScope(sp)).ServiceProvider, resolver").ShouldBeTrue(
 			"ネストされた ForJson 型の CreateModel では新しい DI スコープが作成されるべき");
 	}
 
@@ -1690,7 +1690,7 @@ public class GeneratorSpecTest {
 			.First(s => s.HintName == "ParentForJson.g.cs")
 			.SourceText.ToString();
 
-		parentCode.Contains("global::TestNamespace.ChildForJson.CreateModel(e, global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateScope(sp).ServiceProvider, resolver)").ShouldBeTrue(
+		parentCode.Contains("global::TestNamespace.ChildForJson.CreateModel(e, resolver.TrackScope(global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.CreateScope(sp)).ServiceProvider, resolver)").ShouldBeTrue(
 			"属性付きプロパティでは新しい DI スコープが作成されるべき");
 
 		parentCode.Contains("global::TestNamespace.ChildForJson.CreateModel(e, sp, resolver)").ShouldBeTrue(
