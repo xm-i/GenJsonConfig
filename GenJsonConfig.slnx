@@ -3,6 +3,8 @@
     <File Path=".editorconfig" />
     <File Path=".gitattributes" />
     <File Path=".gitignore" />
+    <File Path="Jenkinsfile" />
+    <File Path="SonarQube.Analysis.xml" />
     <File Path="README.md" />
   </Folder>
   <Project Path="GenJsonConfig.Demo.Composition/GenJsonConfig.Demo.Composition.csproj" Id="446c49b7-56df-47dd-a497-95dbab62022c" />
