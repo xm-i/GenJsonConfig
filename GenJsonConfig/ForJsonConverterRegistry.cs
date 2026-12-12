@@ -50,7 +50,8 @@ public static class ForJsonConverterRegistry {
 			UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization
 		};
 
-		foreach (var dt in registry.DerivedTypes) {
+		// 登録はロック内でスナップショットを取り、別スレッドからの同時登録と競合しないようにする
+		foreach (var dt in registry.GetDerivedTypesSnapshot()) {
 			jsonTypeInfo.PolymorphismOptions.DerivedTypes.Add(new JsonDerivedType(dt.DerivedJsonType, dt.TypeDiscriminator));
 		}
 	}
@@ -78,10 +79,10 @@ public static class ForJsonConverterRegistry {
 	/// <summary>
 	/// 基底モデルから実際の派生型に応じた DTO 生成デリゲートを実行します。
 	/// </summary>
-	public static TBaseJson CreateJson<TBaseModel, TBaseJson>(TBaseModel? model, ReferenceTracker tracker)
+	public static TBaseJson? CreateJson<TBaseModel, TBaseJson>(TBaseModel? model, ReferenceTracker tracker)
 		where TBaseJson : class {
 		if (model is null) {
-			return null!;
+			return null;
 		}
 
 		BaseRegistry? registry;
@@ -103,12 +104,18 @@ public static class ForJsonConverterRegistry {
 		private readonly List<DerivedTypeEntry> _derivedTypes = new();
 		private readonly Dictionary<Type, Func<object, ReferenceTracker, object>> _createJsonDelegates = new();
 
-		public IReadOnlyList<DerivedTypeEntry> DerivedTypes {
-			get {
-				return this._derivedTypes;
+		/// <summary>
+		/// 登録済みの派生型の一覧を、ロック内で複製して返す。
+		/// </summary>
+		public DerivedTypeEntry[] GetDerivedTypesSnapshot() {
+			lock (this._derivedTypes) {
+				return this._derivedTypes.ToArray();
 			}
 		}
 
+		/// <summary>
+		/// 派生型とその CreateJson デリゲートを登録する。
+		/// </summary>
 		public void Register(DerivedTypeEntry entry, Func<object, ReferenceTracker, object> createJsonDelegate) {
 			lock (this._derivedTypes) {
 				// 同一派生型の重複登録は無視して idempotent に扱う。
@@ -120,8 +127,13 @@ public static class ForJsonConverterRegistry {
 			}
 		}
 
+		/// <summary>
+		/// モデルの実行時型に対応する CreateJson デリゲートを取得する。
+		/// </summary>
 		public bool TryGetCreateJsonDelegate(Type modelType, out Func<object, ReferenceTracker, object>? createJsonDelegate) {
-			return this._createJsonDelegates.TryGetValue(modelType, out createJsonDelegate);
+			lock (this._derivedTypes) {
+				return this._createJsonDelegates.TryGetValue(modelType, out createJsonDelegate);
+			}
 		}
 	}
 

@@ -1,52 +1,69 @@
 using System.Collections.Immutable;
-using System.Reflection;
 using GenJsonConfig.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
 namespace GenJsonConfig.Tests;
 
+/// <summary>
+/// ジェネレータのテストで使用する共通ヘルパー。
+/// </summary>
 public static class TestHelper {
-	public static Task<(GeneratorDriverRunResult RunResult, ImmutableArray<Diagnostic> Diagnostics)> RunGenerator(string source) {
-		var syntaxTree = CSharpSyntaxTree.ParseText(source);
+	/// <summary>
+	/// テスト用コンパイルに含める ReactiveProperty のラッパー登録ソース。
+	/// </summary>
+	private const string RegistrationSource = """
+		using R3;
+		using GenJsonConfig;
+		using GenJsonConfig.Attributes;
 
-		var references = new[] {
-			MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(System.Runtime.Serialization.DataContractAttribute).Assembly.Location),
-			MetadataReference.CreateFromFile(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll")),
-			MetadataReference.CreateFromFile(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "netstandard.dll")),
-			MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(ObservableCollections.ObservableList<>).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(R3.ReactiveProperty<>).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(GenJsonConfig.Attributes.GenerateJsonConfigDtoAttribute).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(GenJsonConfig.ForJsonConverterRegistry).Assembly.Location),
-		};
+		[assembly: RegisterJsonConfigWrapper(typeof(ReactiveProperty<>), typeof(ReactivePropertyAdapter<>))]
 
-		var registrationSource = """
-			using R3;
-			using GenJsonConfig;
-			using GenJsonConfig.Attributes;
+		public class ReactivePropertyAdapter<T> : IJsonConfigWrapper<ReactiveProperty<T>, T> {
+			public T Get(ReactiveProperty<T> wrapper) => wrapper.Value;
+			public void Set(ReactiveProperty<T> wrapper, T value) => wrapper.Value = value;
+		}
+		""";
 
-			[assembly: RegisterJsonConfigWrapper(typeof(ReactiveProperty<>), typeof(ReactivePropertyAdapter<>))]
+	/// <summary>
+	/// 指定したソースに対してジェネレータを実行する。
+	/// 返却する診断には、ジェネレータ自身の診断に加えて、
+	/// 生成後のコンパイルで発生したエラー（生成コードがコンパイルできるか）も含まれる。
+	/// </summary>
+	/// <param name="source">テスト対象のソースコード。</param>
+	/// <param name="generator">使用するジェネレータ。省略時は <see cref="DefaultJsonDtoGenerator"/>。</param>
+	public static Task<(GeneratorDriverRunResult RunResult, ImmutableArray<Diagnostic> Diagnostics)> RunGenerator(string source, IIncrementalGenerator? generator = null) {
+		var (runResult, generatorDiagnostics, outputCompilation) = RunGeneratorCore(source, generator);
+		// 生成されたソースツリー上のエラーのみを対象にする（テスト入力側の不備とは区別する）
+		var generatedTrees = runResult.GeneratedTrees.ToHashSet();
+		var compileErrors = outputCompilation.GetDiagnostics()
+			.Where(d => d.Severity == DiagnosticSeverity.Error
+				&& d.Location.SourceTree is { } tree
+				&& generatedTrees.Contains(tree));
+		return Task.FromResult((runResult, generatorDiagnostics.AddRange(compileErrors)));
+	}
 
-			public class ReactivePropertyAdapter<T> : IJsonConfigWrapper<ReactiveProperty<T>, T> {
-				public T Get(ReactiveProperty<T> wrapper) => wrapper.Value;
-				public void Set(ReactiveProperty<T> wrapper, T value) => wrapper.Value = value;
-			}
-			""";
+	/// <summary>
+	/// 指定したソースに対してジェネレータを実行し、生成後のコンパイルも返す。
+	/// </summary>
+	/// <param name="source">テスト対象のソースコード。</param>
+	/// <param name="generator">使用するジェネレータ。省略時は <see cref="DefaultJsonDtoGenerator"/>。</param>
+	public static (GeneratorDriverRunResult RunResult, ImmutableArray<Diagnostic> GeneratorDiagnostics, Compilation OutputCompilation) RunGeneratorCore(string source, IIncrementalGenerator? generator = null) {
+		// 実行中ランタイムの全アセンブリ（TPA）と、テストで使う外部ライブラリを参照に加える
+		var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+			.Split(Path.PathSeparator)
+			.Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+			.ToList();
 
 		var compilation = CSharpCompilation.Create(
 			"Tests",
-			new[] { syntaxTree, CSharpSyntaxTree.ParseText(registrationSource) },
+			new[] { CSharpSyntaxTree.ParseText(source), CSharpSyntaxTree.ParseText(RegistrationSource) },
 			references,
-			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
-		var generator = new DefaultJsonDtoGenerator();
-		var driver = CSharpGeneratorDriver.Create(generator);
-
+		var driver = CSharpGeneratorDriver.Create(generator ?? new DefaultJsonDtoGenerator());
 		driver = (CSharpGeneratorDriver)driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
 
-		return Task.FromResult((driver.GetRunResult(), diagnostics));
+		return (driver.GetRunResult(), diagnostics, outputCompilation);
 	}
 }
