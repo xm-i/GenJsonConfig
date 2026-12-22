@@ -153,6 +153,11 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 			get; set;
 		} = true;
 
+		/// <summary>継承元の DTO にある、型の違う同名のプロパティを <c>new</c> で隠蔽するかどうか。</summary>
+		public bool HidesBase {
+			get; set;
+		}
+
 		/// <summary>null になりうるコレクションを復元するときの扱い。</summary>
 		public CollectionNullHandling NullHandling {
 			get; set;
@@ -223,12 +228,13 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 	/// 生成結果をソースとして追加し、診断を報告する。
 	/// </summary>
 	private static void Emit(SourceProductionContext context, ImmutableArray<TypeOutput> outputs, ImmutableArray<DerivedTypeInfo> derivedInfos) {
-		// DTO 名が重複する場合のみ、ヒント名に名前空間を含める
+		// DTO 名が重複する場合のみ、ヒント名に名前空間を含める（ヒント名は大文字小文字を区別せずに一意である必要がある）
 		var duplicatedNames = new HashSet<string>(outputs
 			.Where(o => o.Source is not null)
-			.GroupBy(o => o.DtoName)
+			.GroupBy(o => o.DtoName, StringComparer.OrdinalIgnoreCase)
 			.Where(g => g.Count() > 1)
-			.Select(g => g.Key));
+			.Select(g => g.Key), StringComparer.OrdinalIgnoreCase);
+		var usedHintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var output in outputs) {
 			foreach (var diagnostic in output.Diagnostics) {
@@ -239,9 +245,14 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 				continue;
 			}
 
-			var hintName = duplicatedNames.Contains(output.DtoName)
-				? $"{(output.Namespace.Length == 0 ? "global" : output.Namespace)}.{output.DtoName}.g.cs"
-				: $"{output.DtoName}.g.cs";
+			var baseName = duplicatedNames.Contains(output.DtoName)
+				? $"{(output.Namespace.Length == 0 ? "global" : output.Namespace)}.{output.DtoName}"
+				: output.DtoName;
+			var hintName = $"{baseName}.g.cs";
+			// 大文字小文字だけが違う型など、名前空間を含めても重複する場合は連番を付ける
+			for (var i = 2; !usedHintNames.Add(hintName); i++) {
+				hintName = $"{baseName}.{i}.g.cs";
+			}
 			context.AddSource(hintName, SourceText.From(output.Source, Encoding.UTF8));
 		}
 
@@ -306,7 +317,7 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 		string? source = null;
 		try {
 			var registry = WrapperRegistryCache.GetValue(ctx.SemanticModel.Compilation, WrapperRegistry.Build);
-			var resolverCtx = new ResolverContext(registry, this.IsDtoTarget, FullyQualifiedFormat);
+			var resolverCtx = new ResolverContext(registry, this.IsDtoTarget, FullyQualifiedFormat, ctx.SemanticModel.Compilation);
 			source = this.GenerateForSymbol(symbol, resolverCtx, diagnostics);
 		} catch (Exception ex) {
 			// 予期しない例外は警告 Diagnostic として報告し、他の型の生成を続行する
@@ -332,7 +343,7 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 		return new DerivedTypeInfo(
 			symbol.ToDisplayString(FullyQualifiedFormat),
 			discriminator,
-			this.FindGenerateJsonDtoBaseType(symbol),
+			this.FindPolymorphicBaseType(symbol),
 			LocationInfo.From(symbol));
 	}
 
@@ -364,29 +375,43 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 	}
 
 	/// <summary>
-	/// シンボルの継承ツリー（インターフェースを含む）の中から
-	/// DTO 生成対象（<see cref="TargetAttribute"/> 付き）の基底型を探し、
-	/// 見つかれば完全修飾名を返す。
+	/// DTO の継承元をたどり、最初に見つかるポリモーフィックな基底型
+	/// （DTO 生成対象のインターフェースまたは抽象クラス）の完全修飾名を返す。
+	/// 具象クラスしか継承していない場合や、継承元がない場合は null を返す。
 	/// </summary>
-	private string? FindGenerateJsonDtoBaseType(INamedTypeSymbol symbol) {
-		// 実装インターフェースを先に検索
-		foreach (var iface in symbol.AllInterfaces) {
-			if (this.IsDtoTarget(iface)) {
-				return iface.ToDisplayString(FullyQualifiedFormat);
+	private string? FindPolymorphicBaseType(INamedTypeSymbol symbol) {
+		var parent = this.GetInheritanceType(symbol);
+		while (parent is { TypeKind: Microsoft.CodeAnalysis.TypeKind.Class, IsAbstract: false }) {
+			parent = this.GetInheritanceType(parent);
+		}
+		return parent?.ToDisplayString(FullyQualifiedFormat);
+	}
+
+	/// <summary>
+	/// DTO のアクセシビリティを返す。
+	/// モデルまたは DTO の継承元のモデルが public でない場合は、公開範囲をそろえるため <c>internal</c> にする。
+	/// </summary>
+	private string GetDtoAccessibility(INamedTypeSymbol symbol) {
+		if (symbol.DeclaredAccessibility != Accessibility.Public) {
+			return "internal";
+		}
+		// ポリモーフィック DTO（抽象クラス）は継承元の DTO を持たない
+		return !symbol.IsAbstract && this.GetInheritanceType(symbol) is { } parent
+			? this.GetDtoAccessibility(parent)
+			: "public";
+	}
+
+	/// <summary>
+	/// プロパティの getter を public として呼び出せるかどうかを返す。
+	/// setter だけをオーバーライドしている場合は、オーバーライド元の getter で判定する。
+	/// </summary>
+	private static bool HasPublicGetter(IPropertySymbol property) {
+		for (var current = property; current is not null; current = current.OverriddenProperty) {
+			if (current.GetMethod is { } getter) {
+				return getter.DeclaredAccessibility == Accessibility.Public;
 			}
 		}
-
-		// 基底クラスチェーンを検索（object は除外）
-		var baseType = symbol.BaseType;
-		while (baseType != null && baseType.SpecialType != SpecialType.System_Object) {
-			if (this.IsDtoTarget(baseType)) {
-				return baseType.ToDisplayString(FullyQualifiedFormat);
-			}
-
-			baseType = baseType.BaseType;
-		}
-
-		return null;
+		return false;
 	}
 
 	/// <summary>
@@ -556,10 +581,10 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 		}
 
 		// 継承元の DTO（具象クラス）がすでに宣言しているプロパティは再宣言しない
-		var declaredByBase = new HashSet<string>();
+		var declaredByBase = new Dictionary<string, string>();
 		if (this.GetInheritanceType(modelSymbol) is { TypeKind: Microsoft.CodeAnalysis.TypeKind.Class, IsAbstract: false } concreteBase) {
 			foreach (var baseProp in this.GetProperties(concreteBase, resolverCtx, null)) {
-				declaredByBase.Add(baseProp.RawName);
+				declaredByBase[baseProp.RawName] = baseProp.Strategy.JsonPropertyType;
 			}
 		}
 
@@ -569,6 +594,11 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 		foreach (var (_, member) in collected.OrderByDescending(c => c.Level)) {
 			// [ExcludeProperty] が付いたプロパティはスキップ
 			if (member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == this.ExcludePropertyAttributeName)) {
+				continue;
+			}
+
+			// getter が公開されていないプロパティは、保存時に値を読み取れないため対象外
+			if (!HasPublicGetter(member)) {
 				continue;
 			}
 
@@ -587,8 +617,11 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 				continue;
 			}
 
+			var isDeclaredByBase = declaredByBase.TryGetValue(member.Name, out var baseJsonType);
+			var hidesBase = isDeclaredByBase && baseJsonType != strategy.JsonPropertyType;
 			var info = new DtoPropertyInfo(member.Name, strategy, createScope) {
-				Declare = !declaredByBase.Contains(member.Name),
+				Declare = !isDeclaredByBase || hidesBase,
+				HidesBase = hidesBase,
 				ElementIsDto = strategy.ElementType is INamedTypeSymbol elem && this.IsDtoTarget(elem),
 			};
 			if (strategy.Kind == AccessKind.Collection) {
@@ -654,12 +687,14 @@ public class DefaultJsonDtoGenerator : IIncrementalGenerator {
 			: modelSymbol.ContainingNamespace.ToDisplayString();
 		var namespaceLine = string.IsNullOrWhiteSpace(ns) ? string.Empty : $"namespace {ns};";
 
+		var accessibility = this.GetDtoAccessibility(modelSymbol);
+
 		return
 $@"// <auto-generated />
 #nullable enable
 
 {namespaceLine}
-public partial class {modelSymbol.Name}ForJson {{
+{accessibility} partial class {modelSymbol.Name}ForJson {{
 	/// <summary>JSON 参照 ($id) 用 ID。</summary>
 	public string? ___Id {{ get; set; }}
 
@@ -703,7 +738,7 @@ public partial class {modelSymbol.Name}ForJson {{
 	}}
 }}
 
-public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenceIndexable {{
+{accessibility} partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenceIndexable {{
 	/// <summary>自身と配下の DTO のうち ___Id を持つものを登録する（前方参照の解決用）。</summary>
 	public virtual void CollectReferences(global::GenJsonConfig.ReferenceResolver resolver) {{
 		if (this.___Id is {{ }} id) {{
@@ -743,7 +778,7 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 		// --- DTO プロパティ宣言 ---
 		var propLinesBuilder = new StringBuilder();
 		foreach (var p in props.Where(p => p.Declare)) {
-			propLinesBuilder.AppendLine($"\t\tpublic {p.Strategy.JsonPropertyType} {p.Name} {{");
+			propLinesBuilder.AppendLine($"\t\tpublic {(p.HidesBase ? "new " : "")}{p.Strategy.JsonPropertyType} {p.Name} {{");
 			propLinesBuilder.AppendLine("\t\t\tget;");
 			propLinesBuilder.AppendLine("\t\t\tset;");
 			propLinesBuilder.AppendLine("\t\t}");
@@ -813,16 +848,11 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 		var registrationCode = this.BuildRegistrationCode(modelSymbol, modelFullName, dtoFullName, diagnostics);
 
 		// --- CreateModel / CreateModelCore のシグネチャ決定 ---
-		// 継承なし → public static CreateModel
-		// 継承あり → protected override CreateModelCore
-		var createModelCoreVisibility = string.IsNullOrEmpty(inheritance) ? "public" : "protected override";
-		var resolveMethod = string.IsNullOrEmpty(inheritance) ? "CreateModel" : "CreateModelCore";
-		var resolveBaseTypeFqn = string.IsNullOrEmpty(inheritance)
-			? modelFullName
-			: this.FindGenerateJsonDtoBaseType(modelSymbol) ?? string.Empty;
-
-		var startMethodModifiers = BuildCreateModelSignature(
-			inheritance, createModelCoreVisibility, resolveBaseTypeFqn, resolveMethod, dtoFullName, modelFullName);
+		// ポリモーフィックな基底なし → public static CreateModel
+		// ポリモーフィックな基底あり → protected override CreateModelCore
+		var polymorphicBase = this.FindPolymorphicBaseType(modelSymbol);
+		var startMethodModifiers = BuildCreateModelSignature(polymorphicBase, dtoFullName, modelFullName);
+		var accessibility = this.GetDtoAccessibility(modelSymbol);
 
 		// --- 全体を StringBuilder で組み立て ---
 		var sb = new StringBuilder();
@@ -833,7 +863,7 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 			sb.AppendLine(namespaceLine);
 		}
 
-		sb.AppendLine($"public partial class {modelSymbol.Name}ForJson{inheritance} {{");
+		sb.AppendLine($"{accessibility} partial class {modelSymbol.Name}ForJson{inheritance} {{");
 		sb.AppendLine(metadataProps);
 		sb.AppendLine();
 		sb.Append(propLinesBuilder);
@@ -844,7 +874,7 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 		sb.AppendLine("\t\treturn model;");
 		sb.AppendLine("\t}");
 		sb.AppendLine();
-		if (!string.IsNullOrEmpty(inheritance)) {
+		if (polymorphicBase is not null) {
 			// 派生型を具体型のまま扱えるよう、自分の型を返す CreateModel を生成する
 			var parentDtoFullName = inheritance.Substring(" : ".Length);
 			sb.AppendLine("\t/// <summary>JSON DTO からこの型のモデルオブジェクトを復元する。</summary>");
@@ -875,7 +905,7 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 		if (!string.IsNullOrEmpty(registrationCode)) {
 			sb.AppendLine(registrationCode);
 		}
-		sb.Append(BuildCollectReferencesCode(modelSymbol, dtoFullName, inheritance, props));
+		sb.Append(BuildCollectReferencesCode(modelSymbol, accessibility, dtoFullName, inheritance, props));
 
 		return sb.ToString();
 	}
@@ -885,6 +915,7 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 	/// </summary>
 	private static string BuildCollectReferencesCode(
 		INamedTypeSymbol modelSymbol,
+		string accessibility,
 		string dtoFullName,
 		string inheritance,
 		List<DtoPropertyInfo> props) {
@@ -892,11 +923,11 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 		var sb = new StringBuilder();
 		sb.AppendLine();
 		if (string.IsNullOrEmpty(inheritance)) {
-			sb.AppendLine($"public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenceIndexable {{");
+			sb.AppendLine($"{accessibility} partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenceIndexable {{");
 			sb.AppendLine("\t/// <summary>自身と配下の DTO のうち ___Id を持つものを登録する（前方参照の解決用）。</summary>");
 			sb.AppendLine("\tpublic virtual void CollectReferences(global::GenJsonConfig.ReferenceResolver resolver) {");
 		} else {
-			sb.AppendLine($"public partial class {modelSymbol.Name}ForJson {{");
+			sb.AppendLine($"{accessibility} partial class {modelSymbol.Name}ForJson {{");
 			sb.AppendLine("\t/// <summary>自身と配下の DTO のうち ___Id を持つものを登録する（前方参照の解決用）。</summary>");
 			sb.AppendLine("\tpublic override void CollectReferences(global::GenJsonConfig.ReferenceResolver resolver) {");
 		}
@@ -922,16 +953,16 @@ public partial class {modelSymbol.Name}ForJson : global::GenJsonConfig.IReferenc
 	/// <summary>
 	/// <c>CreateModel</c> または <c>CreateModelCore</c> のシグネチャ文字列を組み立てる。
 	/// </summary>
+	/// <param name="polymorphicBase">ポリモーフィックな基底型の完全修飾名。ない場合は null。</param>
+	/// <param name="dtoFullName">DTO の完全修飾名。</param>
+	/// <param name="modelFullName">モデルの完全修飾名。</param>
 	private static string BuildCreateModelSignature(
-		string inheritance,
-		string visibility,
-		string resolveBaseTypeFqn,
-		string resolveMethod,
+		string? polymorphicBase,
 		string dtoFullName,
 		string modelFullName) {
 
-		if (string.IsNullOrEmpty(inheritance)) {
-			// トップレベル具象クラス: public static CreateModel(json, sp, resolver?)
+		if (polymorphicBase is null) {
+			// ポリモーフィックな基底を持たない具象クラス: public static CreateModel(json, sp, resolver?)
 			return
 $@"	/// <summary>JSON DTO からモデルオブジェクトを復元する。</summary>
 	[return: global::System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(json))]
@@ -951,7 +982,7 @@ $@"	/// <summary>JSON DTO からモデルオブジェクトを復元する。</s
 			// 派生クラス: protected override CreateModelCore(sp, resolver)
 			return
 $@"	/// <summary>基底型の CreateModelCore をオーバーライドし、この型のモデルを復元する。</summary>
-	{visibility} {resolveBaseTypeFqn} {resolveMethod}(global::System.IServiceProvider sp, global::GenJsonConfig.ReferenceResolver resolver) {{
+	protected override {polymorphicBase} CreateModelCore(global::System.IServiceProvider sp, global::GenJsonConfig.ReferenceResolver resolver) {{
 		var json = this;
 ";
 		}
@@ -974,12 +1005,7 @@ $@"	/// <summary>基底型の CreateModelCore をオーバーライドし、こ�
 			return "";
 		}
 
-		var inheritance = this.GetInheritance(modelSymbol);
-		if (string.IsNullOrEmpty(inheritance)) {
-			return "";
-		}
-
-		var baseTypeFullName = this.FindGenerateJsonDtoBaseType(modelSymbol);
+		var baseTypeFullName = this.FindPolymorphicBaseType(modelSymbol);
 		if (baseTypeFullName is null) {
 			return "";
 		}
@@ -1012,7 +1038,7 @@ internal static partial class {modelSymbol.Name}ForJsonRuntimeRegistration {{
 			{baseTypeFullName},
 			{baseTypeFullName}ForJson,
 			{modelFullName},
-			{dtoFullName}>(""{discriminator}"", (m, t) => {modelSymbol.Name}ForJson.CreateJson(m, t));
+			{dtoFullName}>({SymbolDisplay.FormatLiteral(discriminator, quote: true)}, (m, t) => {modelSymbol.Name}ForJson.CreateJson(m, t));
 	}}
 }}";
 	}

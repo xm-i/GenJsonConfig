@@ -127,6 +127,7 @@ MySettings restoredModel = MySettingsForJson.CreateModel(loadedDto, serviceProvi
 - **対象外となるプロパティ**:
     - `private`, `internal`, `protected` などの public ではないプロパティ。
     - `{ get; }` のみ、`{ get; private set; }`、`{ get; init; }` の通常のプロパティ（`init` は DI で生成した後に代入できないため）。
+    - getter が公開されていないプロパティ（`{ private get; set; }` や `{ set; }`）。保存時に値を読み取れないためです。
     - `static` プロパティとインデクサー。
     - **`[ExcludeProperty]`** 属性が付与されているプロパティ。
     - 基底クラスで宣言されたプロパティ（既定）。含めたい場合は後述の `IncludeBaseProperties` を指定します。
@@ -177,9 +178,9 @@ JSON の値が `null`（または項目自体がない）のプロパティは�
 ### 3. 生成される DTO の構造
 ジェネレータによって出力されるクラスは以下の仕様を持ちます。
 
-- **命名規則**: `[モデル名]ForJson` という名前で生成されます。生成ファイル名は `[モデル名]ForJson.g.cs` です（別の名前空間に同名のモデルがある場合のみ、`[名前空間].[モデル名]ForJson.g.cs`）。
+- **命名規則**: `[モデル名]ForJson` という名前で生成されます。生成ファイル名は `[モデル名]ForJson.g.cs` です（別の名前空間に同名のモデルがある場合のみ、`[名前空間].[モデル名]ForJson.g.cs`。大文字小文字だけが違うモデルには、さらに連番が付きます）。
 - **名前空間**: 元のモデルと **全く同じ名前空間** に生成されます。
-- **物理構造**: 全て **`public partial class`** として生成されます。
+- **物理構造**: **`public partial class`** として生成されます。モデルまたは継承元のモデルが `internal` の場合は `internal partial class` になります。
     - `partial` であるため、ユーザー側で独自のメソッドやプロパティを追加して拡張することが可能です。
 - **オブジェクト識別子**: 循環参照を解決するためのメタ情報として、すべての DTO クラスに自動的に `string? ___Id` と `string? ___Ref` プロパティが追加されます。
 
@@ -387,6 +388,7 @@ public partial class MySettingsForJson {
 - **サポート対象**: `class` および `interface` のみが対象です。`record` や `struct` には非対応です。
 - **ネスト型・ジェネリック型**: 他の型の中で宣言したクラスや、ジェネリッククラスには対応していません。属性を付けるとエラー `GJC001` になります。
 - **複数の基底型**: DTO は単一継承のため、`[GenerateJsonConfigDto]` 付きのインターフェースを複数実装した派生型は、最初の 1 つにしか登録されません（警告 `GJC005`）。
+- **具象クラスの継承**: 識別子による型の区別が働くのは、基底型がインターフェースか抽象クラスの場合だけです。`[GenerateJsonConfigDto]` 付きの具象クラスを継承した型は単独で保存・復元できますが、基底の具象クラス型のプロパティに入れると、基底側の値だけが保存されます。基底側の値も含めて保存するには、派生側に `IncludeBaseProperties = true` を指定します。
 - **デシリアライズの要件**: 通常のプロパティは `public setter` を持っている必要があります。
 - **DI 前提**: `CreateModel` は `IServiceProvider` を利用してインスタンスを生成する設計になっています。
 - **対応コンパイラ**: ジェネレータは Roslyn 4.8（.NET 8 SDK / Visual Studio 2022 17.8）以降で動作します。
@@ -398,7 +400,7 @@ public partial class MySettingsForJson {
 | `RJG001` | 警告 | 生成中に予期しない例外が発生した |
 | `GJC001` | エラー | ネスト型・ジェネリック型など、DTO 生成に対応していない型に属性が付いている |
 | `GJC002` | エラー | 同じ基底型の中で型識別子（`[JsonConfigDerivedType]`）が重複している |
-| `GJC003` | 警告 | `[JsonConfigDerivedType]` が付いているが、DTO 生成対象の基底型が見つからない |
+| `GJC003` | 警告 | `[JsonConfigDerivedType]` が付いているが、DTO 生成対象のインターフェースまたは抽象クラスの基底が見つからない |
 | `GJC004` | 警告 | null になりうるコレクションに、新しいインスタンスを代入できない |
 | `GJC005` | 警告 | DTO 生成対象の基底型を複数持つ（最初の 1 つにしか登録されない） |
 

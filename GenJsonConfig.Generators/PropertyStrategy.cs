@@ -101,16 +101,23 @@ internal sealed class ResolverContext {
 		get;
 	}
 
+	/// <summary>型の変換可否の判定に使うコンパイル。</summary>
+	public Compilation Compilation {
+		get;
+	}
+
 	/// <summary>
 	/// <see cref="ResolverContext"/> を初期化する。
 	/// </summary>
 	public ResolverContext(
 		WrapperRegistry wrapperRegistry,
 		Func<INamedTypeSymbol, bool> hasGenerateJsonDtoAttribute,
-		SymbolDisplayFormat fullyQualifiedFormat) {
+		SymbolDisplayFormat fullyQualifiedFormat,
+		Compilation compilation) {
 		this.WrapperRegistry = wrapperRegistry;
 		this.HasGenerateJsonDtoAttribute = hasGenerateJsonDtoAttribute;
 		this.FullyQualifiedFormat = fullyQualifiedFormat;
+		this.Compilation = compilation;
 	}
 }
 
@@ -201,7 +208,7 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 		}
 
 		// Add / Clear メソッドが存在するか確認
-		if (!HasAddAndClear(nts, elementType)) {
+		if (!HasAddAndClear(nts, elementType, ctx.Compilation)) {
 			return false;
 		}
 
@@ -252,12 +259,12 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 	}
 
 	/// <summary>
-	/// コレクションとして復元できる（引数なしの <c>Clear</c> と引数 1 つの <c>Add</c> を呼び出せる）かどうかを判定する。
+	/// コレクションとして復元できる（引数なしの <c>Clear</c> と、要素を渡せる引数 1 つの <c>Add</c> を呼び出せる）かどうかを判定する。
 	/// クラスの場合は、基底クラスを含む public なインスタンスメソッドだけを対象にする
 	/// （<c>Dictionary</c> のような明示的インターフェース実装の <c>Add</c> は呼び出せないため除外する）。
 	/// インターフェースの場合は、継承元のインターフェースのメンバーも対象にする。
 	/// </summary>
-	private static bool HasAddAndClear(INamedTypeSymbol type, ITypeSymbol elementType) {
+	private static bool HasAddAndClear(INamedTypeSymbol type, ITypeSymbol elementType, Compilation compilation) {
 		IEnumerable<INamedTypeSymbol> candidates;
 		if (type.TypeKind == TypeKind.Interface) {
 			candidates = new[] { type }.Concat(type.AllInterfaces);
@@ -274,7 +281,9 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 				}
 				if (method.Name == "Clear" && method.Parameters.Length == 0) {
 					hasClear = true;
-				} else if (method.Name == "Add" && method.Parameters.Length == 1) {
+				} else if (method.Name == "Add"
+					&& method.Parameters.Length == 1
+					&& compilation.ClassifyCommonConversion(elementType, method.Parameters[0].Type).IsImplicit) {
 					hasAdd = true;
 				}
 			}

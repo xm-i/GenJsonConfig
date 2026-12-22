@@ -52,7 +52,7 @@ public class CollectionCircularItem {
 }
 
 public class CircularReferenceE2ETest {
-	private static IServiceProvider CreateServiceProvider() {
+	private static ServiceProvider CreateServiceProvider() {
 		var services = new ServiceCollection();
 		services.AddTransient<CircularParent>();
 		services.AddTransient<CircularChild>();
