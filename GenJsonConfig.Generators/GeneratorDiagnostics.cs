@@ -37,7 +37,7 @@ internal static class GeneratorDiagnostics {
 	/// </summary>
 	public static readonly DiagnosticDescriptor DerivedTypeWithoutBase = new(
 		"GJC003", "Derived type without polymorphic base",
-		"'{0}' には [JsonConfigDerivedType] が付いていますが、DTO 生成対象のインターフェースまたは基底クラスが見つからないため無視されます",
+		"'{0}' には [JsonConfigDerivedType] が付いていますが、DTO 生成対象のインターフェースまたは抽象クラスの基底が見つからないため無視されます",
 		Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
 	/// <summary>

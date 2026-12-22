@@ -26,6 +26,16 @@ public static class TestHelper {
 		""";
 
 	/// <summary>
+	/// テスト用コンパイルの参照。実行中ランタイムの全アセンブリ（TPA）には、テストで使う外部ライブラリも含まれる。
+	/// 読み込みが重いため、全テストで共有する。
+	/// </summary>
+	public static ImmutableArray<MetadataReference> References {
+		get;
+	} = [.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+		.Split(Path.PathSeparator)
+		.Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))];
+
+	/// <summary>
 	/// 指定したソースに対してジェネレータを実行する。
 	/// 返却する診断には、ジェネレータ自身の診断に加えて、
 	/// 生成後のコンパイルで発生したエラー（生成コードがコンパイルできるか）も含まれる。
@@ -49,16 +59,10 @@ public static class TestHelper {
 	/// <param name="source">テスト対象のソースコード。</param>
 	/// <param name="generator">使用するジェネレータ。省略時は <see cref="DefaultJsonDtoGenerator"/>。</param>
 	public static (GeneratorDriverRunResult RunResult, ImmutableArray<Diagnostic> GeneratorDiagnostics, Compilation OutputCompilation) RunGeneratorCore(string source, IIncrementalGenerator? generator = null) {
-		// 実行中ランタイムの全アセンブリ（TPA）と、テストで使う外部ライブラリを参照に加える
-		var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-			.Split(Path.PathSeparator)
-			.Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-			.ToList();
-
 		var compilation = CSharpCompilation.Create(
 			"Tests",
 			new[] { CSharpSyntaxTree.ParseText(source), CSharpSyntaxTree.ParseText(RegistrationSource) },
-			references,
+			References,
 			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
 		var driver = CSharpGeneratorDriver.Create(generator ?? new DefaultJsonDtoGenerator());

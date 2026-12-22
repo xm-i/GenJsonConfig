@@ -11,7 +11,7 @@ using Xunit;
 namespace GenJsonConfig.Tests;
 
 public class JsonSerializationE2ETest {
-	private static IServiceProvider CreateServiceProvider() {
+	private static ServiceProvider CreateServiceProvider() {
 		var services = new ServiceCollection();
 		services.AddTransient<ParentModel>();
 		services.AddTransient<ChildModel>();
@@ -31,7 +31,7 @@ public class JsonSerializationE2ETest {
 		var model = new ParentModel();
 
 		var forJson = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(forJson, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(forJson, CreateOptions());
 
 		json.ShouldNotBeNullOrWhiteSpace();
 		// 初期値が削除されたため、null として書き出される
@@ -52,7 +52,7 @@ public class JsonSerializationE2ETest {
 		model.ChildArray.Add(new ChildModel { Name = "ArrayChild" });
 
 		var forJson = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(forJson, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(forJson, CreateOptions());
 
 		json.ShouldNotBeNullOrWhiteSpace();
 		json.ShouldContain("\"StringRp\": \"TestString\"");
@@ -81,7 +81,7 @@ public class JsonSerializationE2ETest {
 		""";
 		var sp = CreateServiceProvider();
 
-		var forJson = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var forJson = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		forJson.ShouldNotBeNull();
 		var model = ParentModelForJson.CreateModel(forJson, sp);
 
@@ -117,7 +117,7 @@ public class JsonSerializationE2ETest {
 		""";
 		var sp = CreateServiceProvider();
 
-		var forJson = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var forJson = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		forJson.ShouldNotBeNull();
 		var model = ParentModelForJson.CreateModel(forJson, sp);
 
@@ -142,8 +142,8 @@ public class JsonSerializationE2ETest {
 		original.ChildArray.Add(new ChildModel { Name = "RoundTripArrayChild2" });
 
 		var forJson = ParentModelForJson.CreateJson(original);
-		var json = JsonSerializer.Serialize(forJson, typeof(ParentModelForJson), CreateOptions());
-		var deserialized = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var json = JsonSerializer.Serialize(forJson, CreateOptions());
+		var deserialized = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		deserialized.ShouldNotBeNull();
 		var restored = ParentModelForJson.CreateModel(deserialized, sp);
 
@@ -178,7 +178,7 @@ public class JsonSerializationE2ETest {
 		var json = "{}";
 		var sp = CreateServiceProvider();
 
-		var forJson = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var forJson = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		forJson.ShouldNotBeNull();
 		var model = ParentModelForJson.CreateModel(forJson, sp);
 
@@ -221,8 +221,8 @@ public class JsonSerializationE2ETest {
 		var fileDto = IPluginConfigForJson.CreateJson(filePlugin);
 		var httpDto = IPluginConfigForJson.CreateJson(httpPlugin);
 
-		var fileJson = JsonSerializer.Serialize(fileDto, typeof(IPluginConfigForJson), CreateOptions());
-		var httpJson = JsonSerializer.Serialize(httpDto, typeof(IPluginConfigForJson), CreateOptions());
+		var fileJson = JsonSerializer.Serialize(fileDto, CreateOptions());
+		var httpJson = JsonSerializer.Serialize(httpDto, CreateOptions());
 
 		fileJson.ShouldContain("\"___Type\": \"File\"");
 		fileJson.ShouldContain("\"FilePath\": \"test.txt\"");
@@ -237,8 +237,8 @@ public class JsonSerializationE2ETest {
 		var fileJson = """{"___Type": "File", "FilePath": "json.txt"}""";
 		var httpJson = """{"___Type": "Http", "Url": "https://json.com"}""";
 
-		var fileDto = (IPluginConfigForJson)JsonSerializer.Deserialize(fileJson, typeof(IPluginConfigForJson), CreateOptions())!;
-		var httpDto = (IPluginConfigForJson)JsonSerializer.Deserialize(httpJson, typeof(IPluginConfigForJson), CreateOptions())!;
+		var fileDto = JsonSerializer.Deserialize<IPluginConfigForJson>(fileJson, CreateOptions())!;
+		var httpDto = JsonSerializer.Deserialize<IPluginConfigForJson>(httpJson, CreateOptions())!;
 
 		var fileModel = IPluginConfigForJson.CreateModel(fileDto, sp);
 		var httpModel = IPluginConfigForJson.CreateModel(httpDto, sp);
@@ -259,9 +259,9 @@ public class JsonSerializationE2ETest {
 		};
 
 		var dto = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(dto, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(dto, CreateOptions());
 
-		var deserializedDto = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var deserializedDto = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		var restoredModel = ParentModelForJson.CreateModel(deserializedDto, sp);
 
 		restoredModel.ShouldNotBeNull();
@@ -279,12 +279,12 @@ public class JsonSerializationE2ETest {
 		model.PluginRp.Value = new HttpPluginConfig { Url = "https://rp-roundtrip.com" };
 
 		var dto = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(dto, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(dto, CreateOptions());
 
 		json.ShouldContain("\"___Type\": \"Http\"");
 		json.ShouldContain("\"Url\": \"https://rp-roundtrip.com\"");
 
-		var deserializedDto = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var deserializedDto = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		var restoredModel = ParentModelForJson.CreateModel(deserializedDto, sp);
 
 		restoredModel.ShouldNotBeNull();
@@ -300,14 +300,14 @@ public class JsonSerializationE2ETest {
 		model.PluginList.Add(new HttpPluginConfig { Url = "https://list2.com" });
 
 		var dto = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(dto, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(dto, CreateOptions());
 
 		json.ShouldContain("\"___Type\": \"File\"");
 		json.ShouldContain("\"FilePath\": \"list1.txt\"");
 		json.ShouldContain("\"___Type\": \"Http\"");
 		json.ShouldContain("\"Url\": \"https://list2.com\"");
 
-		var deserializedDto = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var deserializedDto = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		var restoredModel = ParentModelForJson.CreateModel(deserializedDto, sp);
 
 		restoredModel.ShouldNotBeNull();
@@ -324,7 +324,7 @@ public class JsonSerializationE2ETest {
 		model.PluginRp.Value = new FilePluginConfig { FilePath = "rp-plugin.txt" };
 
 		var dto = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(dto, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(dto, CreateOptions());
 
 		json.ShouldContain("\"PluginRp\"");
 		json.ShouldContain("\"___Type\": \"File\"");
@@ -338,7 +338,7 @@ public class JsonSerializationE2ETest {
 		model.PluginList.Add(new HttpPluginConfig { Url = "https://h1.com" });
 
 		var dto = ParentModelForJson.CreateJson(model);
-		var json = JsonSerializer.Serialize(dto, typeof(ParentModelForJson), CreateOptions());
+		var json = JsonSerializer.Serialize(dto, CreateOptions());
 
 		json.ShouldContain("\"PluginList\"");
 		json.ShouldContain("\"___Type\": \"File\"");
@@ -351,14 +351,14 @@ public class JsonSerializationE2ETest {
 	public void Deserialize_ReactivePropertyOfPolymorphicInterface_CreatesCorrectConcreteType() {
 		var sp = CreateServiceProvider();
 		var tempModel = new ParentModel();
-		_ = JsonSerializer.Serialize(ParentModelForJson.CreateJson(tempModel), typeof(ParentModelForJson), CreateOptions());
+		_ = JsonSerializer.Serialize(ParentModelForJson.CreateJson(tempModel), CreateOptions());
 		var json = """
 		{
 			"PluginRp": { "___Type": "Http", "Url": "https://deser-rp.com" }
 		}
 		""";
 
-		var forJson = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var forJson = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		forJson.ShouldNotBeNull();
 		var model = ParentModelForJson.CreateModel(forJson, sp);
 
@@ -371,7 +371,7 @@ public class JsonSerializationE2ETest {
 	public void Deserialize_ObservableListOfPolymorphicInterface_CreatesCorrectConcreteTypes() {
 		var sp = CreateServiceProvider();
 		var tempModel = new ParentModel();
-		_ = JsonSerializer.Serialize(ParentModelForJson.CreateJson(tempModel), typeof(ParentModelForJson), CreateOptions());
+		_ = JsonSerializer.Serialize(ParentModelForJson.CreateJson(tempModel), CreateOptions());
 		var json = """
 		{
 			"PluginList": [
@@ -381,7 +381,7 @@ public class JsonSerializationE2ETest {
 		}
 		""";
 
-		var forJson = (ParentModelForJson)JsonSerializer.Deserialize(json, typeof(ParentModelForJson), CreateOptions())!;
+		var forJson = JsonSerializer.Deserialize<ParentModelForJson>(json, CreateOptions())!;
 		forJson.ShouldNotBeNull();
 		var model = ParentModelForJson.CreateModel(forJson, sp);
 
