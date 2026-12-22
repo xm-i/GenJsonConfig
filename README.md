@@ -132,6 +132,8 @@ MySettings restoredModel = MySettingsForJson.CreateModel(loadedDto, serviceProvi
     - **`[ExcludeProperty]`** 属性が付与されているプロパティ。
     - 基底クラスで宣言されたプロパティ（既定）。含めたい場合は後述の `IncludeBaseProperties` を指定します。
 - `Dictionary<TKey, TValue>` のように `Add` が明示的なインターフェース実装になっている型は、コレクションではなく通常のプロパティとして扱います（public setter が必要です）。
+- `ImmutableList<T>` や `ImmutableArray<T>` などの不変コレクションも `T[]?` にマッピングされます。復元時に新しいコレクションを代入するため、public setter が必要です（getter のみの場合は対象外）。初期化していない `ImmutableArray<T>` は null として保存されます。
+- `ReactiveProperty<T>?` のように null になりうるラッパー型も、次に説明するコレクションと同じように扱います。
 - `List<T>?` のように null になりうるコレクションは、復元時に null なら新しいインスタンスを代入してから要素を追加します（public setter と引数なしコンストラクタが必要）。代入できない場合は警告 `GJC004` を出し、null のときは復元をスキップします。保存時は null をそのまま出力します。
 
 #### 基底クラスのプロパティを含める
@@ -401,7 +403,7 @@ public partial class MySettingsForJson {
 | `GJC001` | エラー | ネスト型・ジェネリック型など、DTO 生成に対応していない型に属性が付いている |
 | `GJC002` | エラー | 同じ基底型の中で型識別子（`[JsonConfigDerivedType]`）が重複している |
 | `GJC003` | 警告 | `[JsonConfigDerivedType]` が付いているが、DTO 生成対象のインターフェースまたは抽象クラスの基底が見つからない |
-| `GJC004` | 警告 | null になりうるコレクションに、新しいインスタンスを代入できない |
+| `GJC004` | 警告 | null になりうるコレクションやラッパー型に、新しいインスタンスを代入できない |
 | `GJC005` | 警告 | DTO 生成対象の基底型を複数持つ（最初の 1 つにしか登録されない） |
 
 ---

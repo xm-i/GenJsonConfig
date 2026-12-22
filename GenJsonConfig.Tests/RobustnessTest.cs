@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -23,6 +24,8 @@ public class RobustnessTest {
 		var services = new ServiceCollection();
 		services.AddTransient<ValueModel>();
 		services.AddTransient<CollectionModel>();
+		services.AddTransient<ImmutableModel>();
+		services.AddTransient<NullableWrapperModel>();
 		services.AddTransient<Node>();
 		services.AddTransient<GroupShape>();
 		services.AddTransient<CircleShape>();
@@ -246,6 +249,99 @@ public class RobustnessTest {
 		restored.Children.Count.ShouldBe(count);
 		restored.Children.Select(c => c!.Name).ShouldBe(root.Children.Select(c => c!.Name));
 		restored.Children.Select(c => c!.Next).Distinct().ShouldHaveSingleItem()!.Name.ShouldBe("shared");
+	}
+
+	#endregion
+
+	#region 不変コレクションと null のラッパー型
+
+	/// <summary>
+	/// 不変コレクションのモデルを保存して復元する。
+	/// </summary>
+	private static ImmutableModel RoundTrip(ImmutableModel model) {
+		using var sp = CreateServiceProvider();
+		var json = JsonSerializer.Serialize(ImmutableModelForJson.CreateJson(model), Options);
+		return ImmutableModelForJson.CreateModel(JsonSerializer.Deserialize<ImmutableModelForJson>(json, Options), sp).ShouldNotBeNull();
+	}
+
+	/// <summary>
+	/// 不変コレクションの要素が、順序、参照の同一性、比較方法を保って復元されることを検証する（#25）。
+	/// </summary>
+	[Fact]
+	public void ImmutableCollections_RoundTrip() {
+		var shared = new Node { Name = "shared" };
+		var model = new ImmutableModel {
+			List = [3, 1, 3],
+			Array = [shared, new Node { Name = "other" }],
+			Set = ImmutableHashSet.Create("a", "b"),
+			Sorted = [2, 1],
+			Interface = ImmutableList.Create<Node?>(shared, null),
+		};
+
+		var restored = RoundTrip(model);
+
+		restored.List.ShouldBe([3, 1, 3]);
+		restored.Array.Select(n => n.Name).ShouldBe(["shared", "other"]);
+		restored.Set.ShouldBe(["a", "b"], ignoreOrder: true);
+		restored.Set.Contains("A").ShouldBeTrue("モデルの初期値が持つ比較方法を引き継ぐ");
+		restored.Sorted.ShouldBe([1, 2]);
+		restored.Interface.Count.ShouldBe(2);
+		restored.Interface[0].ShouldBeSameAs(restored.Array[0]);
+		restored.Interface[1].ShouldBeNull();
+	}
+
+	/// <summary>
+	/// 初期化していない不変配列や null の集合があっても保存でき、空のコレクションは空のまま復元されることを検証する（#25）。
+	/// </summary>
+	[Fact]
+	public void ImmutableCollections_DefaultAndEmpty_AreHandled() {
+		var restored = RoundTrip(new ImmutableModel { List = [] });
+
+		restored.List.ShouldBeEmpty();
+		restored.Array.IsDefault.ShouldBeTrue();
+		restored.Sorted.ShouldBeNull();
+	}
+
+	/// <summary>
+	/// 直す前の版で保存された JSON からも、不変コレクションを復元できることを検証する（#25）。
+	/// </summary>
+	[Fact]
+	public void ImmutableCollections_SavedByPreviousVersion_AreRestored() {
+		using var sp = CreateServiceProvider();
+		const string json = """{"___Id":"1","___Ref":null,"List":[1,2],"Array":[{"___Id":"2","Name":"n"}],"Set":["x"]}""";
+
+		var restored = ImmutableModelForJson.CreateModel(JsonSerializer.Deserialize<ImmutableModelForJson>(json, Options), sp);
+
+		restored.ShouldNotBeNull();
+		restored.List.ShouldBe([1, 2]);
+		restored.Array.ShouldHaveSingleItem().Name.ShouldBe("n");
+		restored.Set.ShouldBe(["x"]);
+	}
+
+	/// <summary>
+	/// ラッパー型のプロパティが null でも保存でき、値があれば新しいインスタンスに復元されることを検証する（#26）。
+	/// </summary>
+	[Fact]
+	public void NullWrapper_IsSavedAsNull_AndInstantiatedOnRestore() {
+		using var sp = CreateServiceProvider();
+
+		var empty = NullableWrapperModelForJson.CreateJson(new NullableWrapperModel { Text = null });
+		empty.Value.ShouldBeNull();
+		empty.Child.ShouldBeNull();
+		empty.Text.ShouldBeNull();
+		var restoredEmpty = NullableWrapperModelForJson.CreateModel(empty, sp);
+		restoredEmpty.Value.ShouldBeNull();
+		restoredEmpty.Text.ShouldNotBeNull().Value.ShouldBe("default");
+
+		var filled = NullableWrapperModelForJson.CreateJson(new NullableWrapperModel {
+			Value = new(0),
+			Child = new(new Node { Name = "child" }),
+			Text = new("text"),
+		});
+		var restored = NullableWrapperModelForJson.CreateModel(filled, sp);
+		restored.Value.ShouldNotBeNull().Value.ShouldBe(0);
+		restored.Child.ShouldNotBeNull().Value.ShouldNotBeNull().Name.ShouldBe("child");
+		restored.Text.ShouldNotBeNull().Value.ShouldBe("text");
 	}
 
 	#endregion

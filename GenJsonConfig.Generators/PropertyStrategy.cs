@@ -18,6 +18,29 @@ internal enum AccessKind {
 }
 
 /// <summary>
+/// 不変コレクション（<c>ImmutableList&lt;T&gt;</c> のように、<c>Clear</c> と <c>Add</c> が新しいコレクションを返す型）の復元方法。
+/// </summary>
+internal sealed class ImmutableCollectionInfo {
+	/// <summary>空のコレクションを返す静的メンバーの完全修飾名。ない場合は null。</summary>
+	public string? EmptyExpr {
+		get;
+	}
+
+	/// <summary>要素をまとめて追加する <c>AddRange(IEnumerable&lt;T&gt;)</c> を持つかどうか。</summary>
+	public bool HasAddRange {
+		get;
+	}
+
+	/// <summary>
+	/// <see cref="ImmutableCollectionInfo"/> を初期化する。
+	/// </summary>
+	public ImmutableCollectionInfo(string? emptyExpr, bool hasAddRange) {
+		this.EmptyExpr = emptyExpr;
+		this.HasAddRange = hasAddRange;
+	}
+}
+
+/// <summary>
 /// プロパティ 1 件のコード生成に必要なアクセス戦略。
 /// getter / setter の生成はデリゲートで表現し、変数名等の文脈依存を排除する。
 /// </summary>
@@ -60,6 +83,11 @@ internal sealed class AccessStrategy {
 		get;
 	}
 
+	/// <summary>不変コレクションの場合の復元方法。書き換え可能なコレクションやコレクション以外の場合は null。</summary>
+	public ImmutableCollectionInfo? Immutable {
+		get;
+	}
+
 	/// <summary>
 	/// <see cref="AccessStrategy"/> を初期化する。
 	/// </summary>
@@ -68,17 +96,20 @@ internal sealed class AccessStrategy {
 	/// <param name="jsonPropertyType">DTO 側プロパティの型名。</param>
 	/// <param name="getterExpr">model→json 方向の getter 式を作る関数。</param>
 	/// <param name="setterStmt">json→model 方向の setter 文を作る関数。</param>
+	/// <param name="immutable">不変コレクションの場合の復元方法。</param>
 	public AccessStrategy(
 		AccessKind kind,
 		ITypeSymbol elementType,
 		string jsonPropertyType,
 		Func<string, string> getterExpr,
-		Func<string, string, string> setterStmt) {
+		Func<string, string, string> setterStmt,
+		ImmutableCollectionInfo? immutable = null) {
 		this.Kind = kind;
 		this.ElementType = elementType;
 		this.JsonPropertyType = jsonPropertyType;
 		this.GetterExpr = getterExpr;
 		this.SetterStmt = setterStmt;
+		this.Immutable = immutable;
 	}
 }
 
@@ -212,6 +243,16 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 			return false;
 		}
 
+		var immutable = GetImmutableInfo(nts, elementType, ctx);
+		if (immutable is not null && prop.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false }) {
+			// 新しいコレクションを代入できないため、不変コレクションは復元できない
+			if (nts.ContainingNamespace.ToDisplayString() == "System.Collections.Immutable") {
+				return false;
+			}
+			// 自分自身を返すだけの、書き換え可能なコレクションとして扱う
+			immutable = null;
+		}
+
 		string jsonItemType;
 		if (elementType is INamedTypeSymbol elemNamed && ctx.HasGenerateJsonDtoAttribute(elemNamed)) {
 			var d = elemNamed.ToDisplayString(ctx.FullyQualifiedFormat).TrimEnd('?');
@@ -235,9 +276,46 @@ internal sealed class CollectionPropertyStrategy : IPropertyStrategy {
 			elementType,
 			jsonPropType,
 			getter,
-			setter
+			setter,
+			immutable
 		);
 		return true;
+	}
+
+	/// <summary>
+	/// <c>Clear</c> と <c>Add</c> が、自分の型に代入できるコレクションを返す型の場合に、その復元方法を返す。
+	/// それ以外の、書き換え可能なコレクションの場合は null を返す。
+	/// </summary>
+	private static ImmutableCollectionInfo? GetImmutableInfo(INamedTypeSymbol type, ITypeSymbol elementType, ResolverContext ctx) {
+		bool ReturnsSelf(string name, int parameterCount) {
+			return type.GetMembers(name).OfType<IMethodSymbol>().Any(m =>
+				!m.IsStatic
+				&& m.DeclaredAccessibility == Accessibility.Public
+				&& m.Parameters.Length == parameterCount
+				&& !m.ReturnsVoid
+				&& ctx.Compilation.ClassifyCommonConversion(m.ReturnType, type) is { IsImplicit: true, IsUserDefined: false });
+		}
+
+		if (!ReturnsSelf("Clear", 0) || !ReturnsSelf("Add", 1)) {
+			return null;
+		}
+
+		var hasEmpty = type.GetMembers("Empty").Any(m =>
+			m.IsStatic
+			&& m.DeclaredAccessibility == Accessibility.Public
+			&& m is IFieldSymbol or IPropertySymbol
+			&& SymbolEqualityComparer.Default.Equals((m as IFieldSymbol)?.Type ?? (m as IPropertySymbol)?.Type, type));
+		var hasAddRange = type.GetMembers("AddRange").OfType<IMethodSymbol>().Any(m =>
+			!m.IsStatic
+			&& !m.IsGenericMethod
+			&& m.DeclaredAccessibility == Accessibility.Public
+			&& m.Parameters.Length == 1
+			&& m.Parameters[0].Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } parameterType
+			&& SymbolEqualityComparer.Default.Equals(parameterType.TypeArguments[0], elementType)
+			&& SymbolEqualityComparer.Default.Equals(m.ReturnType, type));
+
+		var typeName = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(ctx.FullyQualifiedFormat);
+		return new ImmutableCollectionInfo(hasEmpty ? typeName + ".Empty" : null, hasAddRange);
 	}
 
 	internal static bool TryGetCollectionElementType(INamedTypeSymbol type, out ITypeSymbol? elementType) {
