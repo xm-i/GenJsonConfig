@@ -41,11 +41,11 @@ internal static class GeneratorDiagnostics {
 		Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
 	/// <summary>
-	/// null になりうるコレクションに、新しいインスタンスを代入できない。
+	/// null になりうるコレクションやラッパー型に、新しいインスタンスを代入できない。
 	/// </summary>
 	public static readonly DiagnosticDescriptor NullableCollectionNotAssignable = new(
-		"GJC004", "Nullable collection cannot be instantiated",
-		"コレクション '{0}' は null の可能性がありますが、public な setter と引数なしコンストラクタがないため、null のときは値を復元できません",
+		"GJC004", "Nullable collection or wrapper cannot be instantiated",
+		"コレクションまたはラッパー型の '{0}' は null の可能性がありますが、public な setter と引数なしコンストラクタがないため、null のときは値を復元できません",
 		Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
 	/// <summary>

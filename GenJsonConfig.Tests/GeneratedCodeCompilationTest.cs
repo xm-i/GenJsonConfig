@@ -92,6 +92,44 @@ public class GeneratedCodeCompilationTest {
 				public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int?>> Nested { get; set; } = new();
 			}
 			""",
+		["不変コレクション"] = """
+			[GenerateJsonConfigDto] public class Child { public int A { get; set; } }
+			[GenerateJsonConfigDto] public class M {
+				public System.Collections.Immutable.ImmutableList<int> List { get; set; } = [];
+				public System.Collections.Immutable.ImmutableArray<Child> Array { get; set; }
+				public System.Collections.Immutable.ImmutableHashSet<string>? NullableSet { get; set; }
+				public System.Collections.Immutable.ImmutableSortedSet<int> Sorted { get; set; } = [];
+				public System.Collections.Immutable.IImmutableList<Child?> Interface { get; set; } = System.Collections.Immutable.ImmutableList<Child?>.Empty;
+				public System.Collections.Immutable.ImmutableDictionary<string, int> Map { get; set; } = System.Collections.Immutable.ImmutableDictionary<string, int>.Empty;
+				public System.Collections.Immutable.ImmutableList<int> GetOnly { get; } = [];
+			}
+			""",
+		["Nullable が無効な不変コレクションとラッパー型"] = """
+			#nullable disable
+			[GenerateJsonConfigDto] public class M {
+				public System.Collections.Immutable.ImmutableList<string> List { get; set; }
+				public System.Collections.Immutable.ImmutableArray<int> Array { get; set; }
+				public R3.ReactiveProperty<int> Rp { get; set; }
+				public R3.ReactiveProperty<string> GetOnlyRp { get; }
+			}
+			""",
+		["null 許容のラッパー型"] = """
+			[GenerateJsonConfigDto] public class Child { public int A { get; set; } }
+			[GenerateJsonConfigDto] public class M {
+				public R3.ReactiveProperty<int>? Value { get; set; }
+				public R3.ReactiveProperty<string?>? Text { get; set; }
+				public R3.ReactiveProperty<Child>? Child { get; set; }
+			}
+			""",
+		["Clear と Add が自分自身を返す書き換え可能なコレクション"] = """
+			public class Fluent : System.Collections.Generic.IEnumerable<int> {
+				public Fluent Clear() { return this; }
+				public Fluent Add(int value) { return this; }
+				public System.Collections.Generic.IEnumerator<int> GetEnumerator() { yield break; }
+				System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return this.GetEnumerator(); }
+			}
+			[GenerateJsonConfigDto] public class M { public Fluent A { get; } = new(); public Fluent B { get; set; } = new(); }
+			""",
 		["Nullable が無効なモデル"] = """
 			#nullable disable
 			[GenerateJsonConfigDto] public class Child { public string S { get; set; } }
@@ -226,5 +264,46 @@ public class GeneratedCodeCompilationTest {
 		var hintNames = runResult.Results.Single().GeneratedSources.Select(s => s.HintName).ToArray();
 		hintNames.Length.ShouldBe(2);
 		hintNames.Distinct(StringComparer.OrdinalIgnoreCase).Count().ShouldBe(2);
+	}
+
+	/// <summary>
+	/// null のときに新しいインスタンスを代入できないラッパー型を、警告 GJC004 で知らせることを検証する。
+	/// </summary>
+	[Fact]
+	public async Task NullableWrapperWithoutSetter_ReportsWarning() {
+		var source = """
+			using GenJsonConfig.Attributes;
+			namespace N;
+			[GenerateJsonConfigDto] public class M { public R3.ReactiveProperty<int>? X { get; } }
+			""";
+
+		var (_, diagnostics) = await TestHelper.RunGenerator(source);
+
+		var diagnostic = diagnostics.ShouldHaveSingleItem();
+		diagnostic.Id.ShouldBe("GJC004");
+		diagnostic.GetMessage().ShouldContain("M.X");
+	}
+
+	/// <summary>
+	/// getter のみの不変コレクションは復元できないため、DTO に含まれないことを検証する。
+	/// 値を書き換えられる getter のみのコレクションは、引き続き含まれる。
+	/// </summary>
+	[Fact]
+	public async Task GetOnlyImmutableCollection_IsNotIncluded() {
+		var source = """
+			using GenJsonConfig.Attributes;
+			namespace N;
+			[GenerateJsonConfigDto] public class M {
+				public System.Collections.Immutable.ImmutableList<int> Frozen { get; } = [];
+				public System.Collections.Generic.List<int> Mutable { get; } = [];
+			}
+			""";
+
+		var (runResult, diagnostics) = await TestHelper.RunGenerator(source);
+
+		diagnostics.ShouldBeEmpty();
+		var code = runResult.Results.Single().GeneratedSources.Single().SourceText.ToString();
+		code.ShouldNotContain("Frozen");
+		code.ShouldContain("public int[]? Mutable");
 	}
 }

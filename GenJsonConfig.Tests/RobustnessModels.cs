@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using GenJsonConfig.Attributes;
 using ObservableCollections;
 using R3;
@@ -209,4 +210,44 @@ internal class InternalSettings {
 	public int Value {
 		get; set;
 	}
+}
+
+/// <summary>不変コレクションを持つモデル。</summary>
+[GenerateJsonConfigDto]
+public class ImmutableModel {
+	/// <summary>初期要素を持つリスト。</summary>
+	public ImmutableList<int> List { get; set; } = [9];
+
+	/// <summary>初期化していない配列。</summary>
+	public ImmutableArray<Node> Array {
+		get; set;
+	}
+
+	/// <summary>大文字小文字を区別しない集合。</summary>
+	public ImmutableHashSet<string> Set { get; set; } = ImmutableHashSet.Create<string>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>null 許容の集合。</summary>
+	public ImmutableSortedSet<int>? Sorted {
+		get; set;
+	}
+
+	/// <summary>インターフェース型のリスト。</summary>
+	public IImmutableList<Node?> Interface { get; set; } = ImmutableList<Node?>.Empty;
+}
+
+/// <summary>null 許容のラッパー型を持つモデル。</summary>
+[GenerateJsonConfigDto]
+public class NullableWrapperModel {
+	/// <summary>初期値が null の値。</summary>
+	public ReactiveProperty<int>? Value {
+		get; set;
+	}
+
+	/// <summary>初期値が null の子モデル。</summary>
+	public ReactiveProperty<Node?>? Child {
+		get; set;
+	}
+
+	/// <summary>初期値がある値。</summary>
+	public ReactiveProperty<string>? Text { get; set; } = new("default");
 }
